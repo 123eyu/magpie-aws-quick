@@ -148,3 +148,9 @@ test('the note names the helper it wants used', () => {
   // Never longer than the reserve the handler withholds.
   assert.ok(Buffer.byteLength(note) <= NOTE_CAP)
 })
+
+test('renderNote shows the archive path with forward slashes', () => {
+  const note = renderNote({ blocks: [block('assistant', 'x')], file: 'C:\\Users\\me\\threads\\t.md', tools: ['Read'] })
+  assert.ok(note.includes('Full text on disk: C:/Users/me/threads/t.md'))
+  assert.ok(!note.includes('\\'), 'no backslash may reach a JSON tool request')
+})

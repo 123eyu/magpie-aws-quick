@@ -110,3 +110,19 @@ test('the frame stays inside the transport budget', async () => {
   const sent = await send({ clipArchive: true })
   assert.ok(Buffer.byteLength(sent.text) < 60 * 1024, `frame is ${Buffer.byteLength(sent.text)} bytes`)
 })
+
+test('clipArchive leaves a transcript that fits untouched (no reserve held back)', async () => {
+  const small = async (options) => {
+    fake.state.userMessages.length = 0
+    const res = await handleChatCompletions({
+      body: { model: 'smart', messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }], tools },
+      outpostMgr,
+      options: { toolConvention: 'json', identity: 'clip-test-small', ...options },
+    })
+    await res.text()
+    return fake.state.userMessages[0].payload.text
+  }
+  const before = clips().length
+  assert.equal(await small({ clipArchive: true }), await small({}))
+  assert.equal(clips().length, before, 'nothing is written when nothing was dropped')
+})

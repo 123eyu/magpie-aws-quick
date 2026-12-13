@@ -2908,3 +2908,33 @@ test('mid-stream continuation does not trigger before reasoning, after visible t
     }
   }
 })
+
+test('a long reasoning-only cutoff with no continuation left fails as a non-retryable 422 (#50)', async () => {
+  const script = () => [
+    { type: 'thinking_delta', payload: { delta: 'Still writing the HUD…' } },
+    { type: 'error', payload: { message: 'Something went wrong — please try again.' } },
+  ]
+  const f = await startFakeQuick({ script })
+  try {
+    const run = (extra, stream) => handleChatCompletions({
+      body: { model: 'smart', stream, messages: [{ role: 'user', content: 'build the whole game' }] },
+      outpostMgr: directMgr(f),
+      sessions: createSessionStore(),
+      options: { identity: 'stall-acct', streamContinuations: 0, log: () => {}, ...extra },
+    })
+    const res = await run({ thinkOnlyStallMs: 0 }, false)
+    assert.equal(res.status, 422)
+    const body = await res.json()
+    assert.equal(body.error.type, 'invalid_request_error')
+    assert.match(body.error.message, /拆成更小的步骤/)
+
+    const events = await readSse(await run({ thinkOnlyStallMs: 0 }, true))
+    const err = events.find((e) => e.error)?.error
+    assert.equal(err?.code, 422)
+
+    const quick = await run({}, false)
+    assert.equal(quick.status, 502, 'a short reasoning-only failure stays retryable')
+  } finally {
+    await f.close()
+  }
+})

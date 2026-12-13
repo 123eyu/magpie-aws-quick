@@ -37,7 +37,8 @@
  *   oauthTimeoutMs how long to wait for the browser login (default 600000)
  *   headerWaitMs  streaming: send headers after this long even before first output (default 10000; 0 = wait for output)
  *   idleTimeoutMs abort a turn with no Quick progress for this long (default 300000; 0 = off); keepalives don't count
- *   streamContinuations automatic in-stream continuations on mid-stream server cutoffs before visible output (default 2; 0 = off)
+ *   streamContinuations automatic in-stream continuations on mid-stream server cutoffs before visible output (default 1; 0 = off)
+ *   thinkOnlyStallMs a reasoning-only turn cut off after this long (and out of continuations) fails as a non-retryable 422 (default 240000)
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
  *   clipArchive   write the turns dropped by the 60KB frame to <store>/threads/ and point at them (default false; opt-in, writes your content to disk)
