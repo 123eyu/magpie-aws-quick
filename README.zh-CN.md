@@ -243,6 +243,21 @@ magpie login aws-quick              # 按提示选择登录方式
 - `toolConvention`（默认 `'json'`）：客户端工具呈现给模型的方式——`'json'` 要求
   用 ```json 的 `need_tool` 块（所有模式可用）；`'tag'` 回退到旧的 `<tool_call>`
   文本约定。
+- `clipArchive`（默认 `false`，需显式开启）：重建 thread 时对话放不进一个 60KB
+  消息帧，被丢掉的轮次会原样写入 `<store>/threads/<thread>-<time>.md`，消息帧里
+  带上索引和文件路径，而不只是一句"省略了 N 条消息"。默认关闭，因为被丢掉的内容
+  是你自己的数据（工具输出，可能含密钥和私有代码），写盘需要你主动选择。目录是
+  插件的存储目录加 `threads/`，保留最新 40 个文件。
+- `clipArchiveUpload`（默认 `false`，需显式开启）：同时把这个文件作为 thread 附件
+  上传，给无法读取本地路径的客户端用。默认关闭：每次裁剪多一次往返，而且 smart
+  曾把附件通道当成外部数据。需要和 `clipArchive` 一起开启。
+- `streamContinuations`（默认 `1`）：Quick 限制单轮输出（约 64k token，十分钟
+  左右），超出会以一句笼统的 "Something went wrong" 中止。如果此时模型还只在思考、
+  没有向客户端输出正文或工具调用，插件会在同一个 thread 里带上推理结尾请它接着写，
+  最多这么多次。`0` 关闭。
+- `thinkOnlyStallMs`（默认 `240000`）：续写次数用完后再次发生这种中止，且这一轮
+  思考了至少这么久，就返回不可重试的 `422 invalid_request_error`（提示拆小任务或
+  调低 effort），而不是客户端会原样重发的 502。
 
 ## 常见问题
 

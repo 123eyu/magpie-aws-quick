@@ -312,6 +312,15 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
   read a local path. Off by default: it costs an extra round-trip per clipped
   turn, and smart has been observed to read the attachment channel as external
   data. Only meaningful together with `clipArchive`.
+- `streamContinuations` (default `1`): Quick caps one turn's output (about
+  64k tokens, ~10 minutes) and cuts the turn off with a generic "Something went
+  wrong". When that happens while the model is still only reasoning — no text
+  or tool call sent to the client yet — the plugin asks it to continue on the
+  same thread from the tail of its reasoning, up to this many times. `0` off.
+- `thinkOnlyStallMs` (default `240000`): when such a cutoff happens with no
+  continuation left and the attempt thought for at least this long, the turn
+  fails as a non-retryable `422 invalid_request_error` (split the task or lower
+  the effort) instead of a 502 the client would re-send unchanged.
 
 ## FAQ
 
