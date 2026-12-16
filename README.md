@@ -303,13 +303,13 @@ strips the inner quotes, so escape them there:
 - `toolConvention` (default `'json'`): how client tools are presented to the
   model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
   `'tag'` restores the older `<tool_call>` text convention as a fallback.
-- `splitContext` (default `false`, Smart only) lets long messages and tool
+- `splitContext` (default `false`) lets long messages and tool
   results use the full frame, then splits larger inputs across turns in the
   same thread. Each preliminary turn costs a model call and adds latency.
   The adapter requests an acknowledgement with web search off and stops
   on unexpected tool activity or a missing acknowledgement. Quick can still
   start a server-side action before the adapter sees it. Use only with
-  trusted input. This takes precedence over `clipArchive` in Smart mode.
+  trusted input. When on, it takes precedence over `clipArchive`.
   Rendered input over 512 KiB, more than 12 preliminary turns, or insufficient
   final-frame space for instructions and attachments returns HTTP 413.
   Existing tool formatting and instruction extraction still apply.

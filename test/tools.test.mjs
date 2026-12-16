@@ -753,3 +753,26 @@ test('an overlong task-notification result is capped at 12000 chars (#47)', () =
   assert.ok(!content.includes('R'.repeat(12001)), 'capped at 12000 chars')
   assert.ok(content.includes('R'.repeat(12000)), 'the first 12000 survive')
 })
+
+test('honest JSON parser: a backtick-quoted <tool_call> in prose stays text, real calls still parse', () => {
+  const run = (chunks) => {
+    const p = createHonestJsonParser({ isKnownTool: () => true })
+    let text = ''
+    const calls = []
+    for (const c of chunks) { const r = p.push(c); text += r.text; calls.push(...r.calls) }
+    const e = p.end()
+    return { text: text + e.text, calls: calls.concat(e.calls), dropped: e.dropped }
+  }
+  const prose = run(['The parser watches for `<tool_call>` tags. Config: {"a":1} done.'])
+  assert.equal(prose.text, 'The parser watches for `<tool_call>` tags. Config: {"a":1} done.')
+  assert.equal(prose.calls.length, 0)
+  assert.equal(prose.dropped, undefined)
+  const split = run(['Use `', '<tool_', 'call>', '` here.'])
+  assert.equal(split.text, 'Use `<tool_call>` here.')
+  assert.equal(run(['Ends with `<tool_call>']).text, 'Ends with `<tool_call>')
+  const real = run(['Run `ls` first. <tool_call>{"name":"Read","arguments":{"file_path":"a.txt"}}</tool_call>'])
+  assert.equal(real.calls.length, 1)
+  assert.equal(real.calls[0].name, 'Read')
+  const ticked = run(['`<tool_call>{"name":"Read","arguments":{"file_path":"b.txt"}}</tool_call>'])
+  assert.equal(ticked.calls.length, 1, 'an opening backtick alone does not make a real call literal')
+})

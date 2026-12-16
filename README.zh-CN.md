@@ -248,11 +248,11 @@ magpie login aws-quick              # 按提示选择登录方式
 - `toolConvention`（默认 `'json'`）：客户端工具呈现给模型的方式——`'json'` 要求
   用 ```json 的 `need_tool` 块（所有模式可用）；`'tag'` 回退到旧的 `<tool_call>`
   文本约定。
-- `splitContext`（默认 `false`，仅 Smart）让长消息和工具结果用足单帧空间，
+- `splitContext`（默认 `false`）让长消息和工具结果用足单帧空间，
   放不下时在同一线程分段发送。每个预备段都会多调用一次模型，消耗额度并增加延迟。
   预备段关闭网页搜索，只要求模型确认，检测到意外工具活动或缺少确认就停止。
   Quick 仍可能在插件收到事件前启动服务端操作，请只用于可信输入。
-  Smart 开启此选项后优先于 `clipArchive`。渲染后的正文超过 512 KiB、
+  开启后优先于 `clipArchive`。渲染后的正文超过 512 KiB、
   预备段超过 12 段或末帧无法容纳指令和附件时返回 HTTP 413。
   工具格式转换和指令提取规则保持不变。
 - `clipArchive`（默认 `false`，需显式开启）：重建 thread 时对话放不进一个 60KB

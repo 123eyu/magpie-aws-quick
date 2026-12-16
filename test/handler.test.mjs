@@ -608,7 +608,7 @@ test('splitContext preserves Smart input across fresh and reused frames, includi
   } finally { await server.close() }
 })
 
-test('splitContext is opt-in, Smart only, and rejects excessive input before sending', async () => {
+test('splitContext is opt-in, works on every mode, and rejects excessive input before sending', async () => {
   const server = await startFakeQuick({ script: acknowledge })
   try {
     const send = (model, options) => handleChatCompletions({
@@ -616,10 +616,12 @@ test('splitContext is opt-in, Smart only, and rejects excessive input before sen
       outpostMgr: fakeMgr(server), options,
     })
     assert.equal((await send('smart', {})).status, 200)
-    assert.equal((await send('fast', { splitContext: true })).status, 200)
-    const oversized = await send('smart', { splitContext: true })
-    assert.equal(oversized.status, 413)
-    assert.equal((await oversized.json()).error.type, 'invalid_request_error')
+    assert.equal((await send('fast', {})).status, 200)
+    for (const model of ['smart', 'fast']) {
+      const oversized = await send(model, { splitContext: true })
+      assert.equal(oversized.status, 413)
+      assert.equal((await oversized.json()).error.type, 'invalid_request_error')
+    }
     assert.equal(server.state.userMessages.length, 2)
   } finally { await server.close() }
 })
