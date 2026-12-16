@@ -41,6 +41,7 @@
  *   thinkOnlyStallMs a reasoning-only turn cut off after this long (and out of continuations) fails as a non-retryable 422 (default 240000)
  *   showQuickTools surface Quick's own tool_start events as [Quick: name] reasoning lines (default true)
  *   stableDeviceId direct sessions send a stable per-account device id as outpostId, like the desktop (default true; false = empty)
+ *   splitContext send oversized Smart input in acknowledged turns (default false, uses additional requests)
  *   clipArchive   write the turns dropped by the 60KB frame to <store>/threads/ and point at them (default false; opt-in, writes your content to disk)
  *   clipArchiveUpload also upload that file as a thread attachment (default false; opt-in, needs clipArchive)
  *   log          function(line) for plugin diagnostics

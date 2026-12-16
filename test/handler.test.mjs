@@ -570,6 +570,151 @@ function fakeMgr(fake) {
   }
 }
 
+function acknowledge(payload) {
+  const ack = payload.text.match(/\nReply only with (STORED-\d+)$/)?.[1]
+  if (!ack) return defaultScript(payload)
+  return [
+    { type: 'turn_usage', payload: { input_tokens: 10, output_tokens: 1 } },
+    { type: 'message_complete', payload: { text: ack } },
+  ]
+}
+
+test('splitContext preserves Smart input across fresh and reused frames, including escaped bytes', async () => {
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const sessions = createSessionStore()
+    const messages = []
+    for (const size of [48000, 96000, 144000]) {
+      const content = 'a'.repeat(size / 2) + 'MIDDLE🌏中文"\\\n' + 'b'.repeat(size / 2)
+      messages.push({ role: 'user', content })
+      const offset = server.state.userMessages.length
+      const response = await handleChatCompletions({
+        body: { model: 'smart', messages }, outpostMgr: fakeMgr(server), sessions, options: { splitContext: true },
+      })
+      assert.equal(response.status, 200)
+      const result = await response.json()
+      const frames = server.state.userMessages.slice(offset).map(message => message.payload)
+      assert.equal(frames.length, Math.ceil(size / 60000))
+      assert.equal(result.usage.completion_tokens, 7 + frames.length - 1)
+      assert.doesNotMatch(result.choices[0].message.content, /STORED-/)
+      const joined = frames.map(frame => frame.text.replace(/^.*?\n/, '').replace(/\nReply only with STORED-\d+$/, '')).join('')
+      assert.equal((frames.length === 1 ? frames[0].text : joined) === content, true)
+      messages.push(result.choices[0].message)
+    }
+    const sent = server.state.userMessages.map(message => message.payload)
+    assert.equal(new Set(sent.map(frame => frame.thread_id)).size, 1)
+    assert.equal(new Set(sent.map(frame => frame.message_id)).size, sent.length)
+    for (const frame of sent) assert.ok(frameBytes(frame.thread_id, frame) <= UPSTREAM_TEXT_LIMIT)
+  } finally { await server.close() }
+})
+
+test('splitContext is opt-in, Smart only, and rejects excessive input before sending', async () => {
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const send = (model, options) => handleChatCompletions({
+      body: { model, messages: [{ role: 'user', content: 'x'.repeat(524289) }] },
+      outpostMgr: fakeMgr(server), options,
+    })
+    assert.equal((await send('smart', {})).status, 200)
+    assert.equal((await send('fast', { splitContext: true })).status, 200)
+    const oversized = await send('smart', { splitContext: true })
+    assert.equal(oversized.status, 413)
+    assert.equal((await oversized.json()).error.type, 'invalid_request_error')
+    assert.equal(server.state.userMessages.length, 2)
+  } finally { await server.close() }
+})
+
+test('splitContext preserves escaped tool results without exposing acknowledgements in SSE', async () => {
+  const server = await startFakeQuick({ script: acknowledge })
+  try {
+    const content = '汉🌏"\\\n'.repeat(15000)
+    const response = await handleChatCompletions({
+      body: { model: 'smart', stream: true, tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }], messages: [
+        { role: 'tool', name: 'read', tool_call_id: 'abc', content },
+        { role: 'user', content: 'check' },
+      ] },
+      outpostMgr: fakeMgr(server), options: { splitContext: true },
+    })
+    assert.equal(response.status, 200)
+    assert.doesNotMatch(await response.text(), /STORED-|middle truncated/)
+    const frames = server.state.userMessages.map(message => message.payload)
+    assert.ok(frames.length > 1)
+    for (const frame of frames) assert.ok(frameBytes(frame.thread_id, frame) <= UPSTREAM_TEXT_LIMIT)
+    assert.ok(frames.map(frame => frame.text.replace(/^.*?\n/, '').replace(/\nReply only with STORED-\d+$/, '')).join('').includes(content))
+  } finally { await server.close() }
+})
+
+test('splitContext propagates fragment and final-turn failures before streaming headers', async () => {
+  for (const [event, status, final] of [
+    [{ type: 'error', code: 'usage_limit' }, 429],
+    [{ type: 'guardrail_blocked', payload: { code: 'usage_limit' } }, 429],
+    [{ type: 'tool_start' }, 502],
+    [{ type: 'turn_aborted' }, 499],
+    [{ type: 'stream_ended' }, 502],
+    [{ type: 'message_complete', payload: { text: 'unexpected' } }, 502],
+    [{ type: 'error', payload: { code: 'usage_limit' } }, 429, true],
+  ]) {
+    const server = await startFakeQuick({ script: payload =>
+      final && payload.text.startsWith('Input fragment') ? acknowledge(payload) : [event] })
+    try {
+      const response = await handleChatCompletions({
+        outpostMgr: fakeMgr(server), options: { splitContext: true, identity: crypto.randomUUID(), idleTimeoutMs: 1500 },
+        body: { model: 'smart', stream: true, messages: [{ role: 'user', content: 'x'.repeat(90000) }] },
+      })
+      assert.equal(response.status, status)
+      assert.equal(server.state.userMessages.length, final ? 2 : 1)
+    } finally { await server.close() }
+  }
+})
+
+test('splitContext rebuilds an expired thread once but never replays an acknowledged part', async () => {
+  for (const stale of [true, false]) {
+    let attempts = 0
+    const server = await startFakeQuick({ script(payload) {
+      if (++attempts === (stale ? 2 : 3)) return [{ type: 'error', payload: { message: 'expired' } }]
+      return acknowledge(payload)
+    } })
+    try {
+      const sessions = createSessionStore()
+      const messages = [{ role: 'user', content: 'opening' }]
+      const send = () => handleChatCompletions({
+        sessions, body: { messages, model: 'smart' }, options: { splitContext: true, sessionKey: 'test' }, outpostMgr: fakeMgr(server),
+      })
+      messages.push((await (await send()).json()).choices[0].message, { role: 'user', content: 'x'.repeat(90000) })
+      assert.equal((await send()).status, stale ? 200 : 502)
+      const sent = server.state.userMessages
+      assert.equal(sent.length, stale ? 4 : 3)
+      assert.equal(sent[0].threadId, sent[1].threadId)
+      if (stale) {
+        assert.notEqual(sent[1].threadId, sent[2].threadId)
+        assert.ok(sent[2].payload.text.includes('opening'))
+      } else {
+        assert.equal(sessions.size, 0)
+      }
+    } finally { await server.close() }
+  }
+})
+
+test('splitContext budgets escaped system instructions before tools and images', async () => {
+  const system = '"'.repeat(23040)
+  const tools = Array.from({ length: 24 }, (_, index) => ({
+    type: 'function', function: { name: `tool_${index}`, description: 'z'.repeat(620), parameters: { type: 'object', properties: {} } },
+  }))
+  for (const image of [false, true]) {
+    const content = [{ type: 'text', text: 'hello' }]
+    if (image) content.push({ type: 'image_url', image_url: { url: 'data:image/png;base64,' + 'A'.repeat(18432) } })
+    const result = await handleChatCompletions({
+      body: { model: 'smart', tools: image ? [] : tools, messages: [{ role: 'system', content: system }, { role: 'user', content }] },
+      outpostMgr: directMgr(fake), options: { toolConvention: 'tag', splitContext: true, fetchImpl: uploadFetch([]) },
+    })
+    assert.equal(result.status, 200)
+    const frame = fake.state.userMessages.at(-1).payload
+    assert.ok(frame.custom_prompt.endsWith(system))
+    assert.ok(image ? frame.attachments[0].path : frame.text.includes('tool_23'))
+    assert.ok(frameBytes(frame.thread_id, frame) <= UPSTREAM_TEXT_LIMIT)
+  }
+})
+
 test('usage carries Quick cost, context window and resolved model', async () => {
   const f = await startFakeQuick({
     script: () => [
