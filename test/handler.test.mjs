@@ -1687,6 +1687,64 @@ test('a plain-text answer to tool results forces a re-anchor on the next turn', 
   }
 })
 
+for (const path of ['json', 'tag', 'unfinished tag', 'native']) {
+  test(`quoted integer tool arguments follow the client schema (${path})`, async () => {
+    const input = { cmd: '123', max_output_tokens: '500', yield_time_ms: '1000', label: '42', extra: '7' }
+    const properties = {
+      cmd: { type: 'string' }, max_output_tokens: { type: 'integer' },
+      yield_time_ms: { type: 'number' }, label: { type: ['string', 'integer'] },
+    }
+    const tools = [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties } } }]
+    const server = await startFakeQuick({ script: () => {
+      const name = 'Exec_Command'
+      if (path === 'native') return [
+        { type: 'tool_arguments', payload: { tool_id: 'one', tool_name: name, arguments: input } },
+        { type: 'turn_usage', payload: { output_tokens: 1 } },
+      ]
+      const text = path === 'json'
+        ? '```json\n' + JSON.stringify({ status: 'need_tool', calls: [{ name, input }] }) + '\n```'
+        : '<tool_call>' + JSON.stringify({ name, arguments: input }) + (path === 'tag' ? '</tool_call>' : '')
+      return [{ type: 'text_delta', payload: { delta: text } }, { type: 'message_complete', payload: { text } }]
+    } })
+    try {
+      const stream = path !== 'tag'
+      const response = await handleChatCompletions({
+        body: { model: 'smart', stream, tools, messages: [{ role: 'user', content: 'test' }] },
+        outpostMgr: fakeMgr(server),
+        options: path.includes('tag') ? { toolConvention: 'tag' } : {},
+      })
+      assert.equal(response.status, 200)
+      const outputs = stream
+        ? (await readSse(response)).map(event => event.choices?.[0]?.delta).filter(Boolean)
+        : [(await response.json()).choices[0].message]
+      const calls = outputs.flatMap(output => output.tool_calls ?? [])
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].function.name, 'exec_command')
+      assert.deepEqual(JSON.parse(calls[0].function.arguments), { ...input, max_output_tokens: 500, yield_time_ms: 1000 })
+      assert.equal(outputs.some(output => output.content?.includes('schema')), false)
+    } finally {
+      await server.close()
+    }
+  })
+}
+
+test('quoted integer tool arguments leave unsafe or noncanonical values untouched', async () => {
+  const input = { huge: '9007199254740993', padded: '001', decimal: '1.5', exponent: '1e2', empty: '', spaced: ' 7', signed: '-1', count: 12 }
+  const properties = Object.fromEntries(Object.keys(input).map(key => [key, { type: 'integer' }]))
+  const tools = [{ name: 'limits', parameters: { type: 'object', properties } }]
+  const text = '```json\n' + JSON.stringify({ status: 'need_tool', calls: [{ name: 'limits', input }] }) + '\n```'
+  const server = await startFakeQuick({ script: () => [{ type: 'message_complete', payload: { text } }] })
+  try {
+    const response = await handleChatCompletions({
+      body: { model: 'fast', tools, messages: [{ role: 'user', content: 'test' }] }, outpostMgr: fakeMgr(server),
+    })
+    const call = (await response.json()).choices[0].message.tool_calls[0]
+    assert.deepEqual(JSON.parse(call.function.arguments), input)
+  } finally {
+    await server.close()
+  }
+})
+
 test('schema-violating arguments ride the next reused turn as corrections', async () => {
   const f = await startFakeQuick({
     script: (userPayload) => {
