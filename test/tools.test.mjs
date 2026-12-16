@@ -158,6 +158,51 @@ test('parser drops unterminated block without leaking it', () => {
   assert.equal(end.dropped, 'unterminated')
 })
 
+test('parser treats backtick-quoted <tool_call> in prose as literal text (single and split deltas)', () => {
+  // Single delta
+  const p1 = createToolCallParser()
+  const input1 = 'The parser watches for `<tool_call>` tags before flushing.'
+  const r1 = p1.push(input1)
+  const e1 = p1.end()
+  assert.equal(r1.calls.length, 0)
+  assert.equal(e1.calls.length, 0)
+  assert.equal(r1.text + e1.text, input1)
+  assert.equal(e1.dropped, undefined)
+
+  // Split across deltas right at the backtick and tag boundaries
+  const p2 = createToolCallParser()
+  let out2 = ''
+  const calls2 = []
+  for (const chunk of ['Use `', '<tool_', 'call>', '` here.']) {
+    const r = p2.push(chunk)
+    out2 += r.text
+    calls2.push(...r.calls)
+  }
+  const e2 = p2.end()
+  out2 += e2.text
+  calls2.push(...e2.calls)
+  assert.equal(calls2.length, 0)
+  assert.equal(out2, 'Use `<tool_call>` here.')
+  assert.equal(e2.dropped, undefined)
+
+  // Real tool calls after backtick prose or unmatched backtick still parse
+  const p3 = createToolCallParser()
+  const r3 = p3.push('Run `ls`:\n<tool_call>{"name":"Bash","arguments":{"command":"ls"}}</tool_call>')
+  const e3 = p3.end()
+  assert.equal(r3.text + e3.text, 'Run `ls`:\n')
+  assert.equal(r3.calls.length, 1)
+  assert.equal(r3.calls[0].name, 'Bash')
+  assert.equal(e3.dropped, undefined)
+
+  const p4 = createToolCallParser()
+  const r4 = p4.push('`<tool_call>{"name":"Read","arguments":{"file_path":"/a"}}</tool_call>')
+  const e4 = p4.end()
+  assert.equal(r4.text + e4.text, '`')
+  assert.equal(r4.calls.length, 1)
+  assert.equal(r4.calls[0].name, 'Read')
+  assert.equal(e4.dropped, undefined)
+})
+
 test('parser tolerates arguments as JSON string and missing args', () => {
   const p = createToolCallParser()
   const r = p.push('<tool_call>{"name":"f","arguments":"{\\"a\\":1}"}</tool_call><tool_call>{"name":"g"}</tool_call>')
