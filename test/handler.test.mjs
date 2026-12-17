@@ -1687,6 +1687,110 @@ test('a plain-text answer to tool results forces a re-anchor on the next turn', 
   }
 })
 
+for (const path of ['json', 'tag', 'unfinished tag', 'native']) {
+  test(`quoted integer tool arguments follow the client schema (${path})`, async () => {
+    const input = { cmd: '123', max_output_tokens: '500', yield_time_ms: '1000', label: '42', extra: '7' }
+    const properties = {
+      cmd: { type: 'string' }, max_output_tokens: { type: 'integer' },
+      yield_time_ms: { type: 'number' }, label: { type: ['string', 'integer'] },
+    }
+    const tools = [{ type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties } } }]
+    const server = await startFakeQuick({ script: () => {
+      const name = 'Exec_Command'
+      if (path === 'native') return [
+        { type: 'tool_arguments', payload: { tool_id: 'one', tool_name: name, arguments: input } },
+        { type: 'turn_usage', payload: { output_tokens: 1 } },
+      ]
+      const text = path === 'json'
+        ? '```json\n' + JSON.stringify({ status: 'need_tool', calls: [{ name, input }] }) + '\n```'
+        : '<tool_call>' + JSON.stringify({ name, arguments: input }) + (path === 'tag' ? '</tool_call>' : '')
+      return [{ type: 'text_delta', payload: { delta: text } }, { type: 'message_complete', payload: { text } }]
+    } })
+    try {
+      const stream = path !== 'tag'
+      const response = await handleChatCompletions({
+        body: { model: 'smart', stream, tools, messages: [{ role: 'user', content: 'test' }] },
+        outpostMgr: fakeMgr(server),
+        options: path.includes('tag') ? { toolConvention: 'tag' } : {},
+      })
+      assert.equal(response.status, 200)
+      const outputs = stream
+        ? (await readSse(response)).map(event => event.choices?.[0]?.delta).filter(Boolean)
+        : [(await response.json()).choices[0].message]
+      const calls = outputs.flatMap(output => output.tool_calls ?? [])
+      assert.equal(calls.length, 1)
+      assert.equal(calls[0].function.name, 'exec_command')
+      assert.deepEqual(JSON.parse(calls[0].function.arguments), { ...input, max_output_tokens: 500, yield_time_ms: 1000 })
+      assert.equal(outputs.some(output => output.content?.includes('schema')), false)
+    } finally {
+      await server.close()
+    }
+  })
+}
+
+test('quoted integer tool arguments leave unsafe or noncanonical values untouched', async () => {
+  const input = { huge: '9007199254740993', padded: '001', decimal: '1.5', exponent: '1e2', empty: '', spaced: ' 7', signed: '-1', count: 12 }
+  const properties = Object.fromEntries(Object.keys(input).map(key => [key, { type: 'integer' }]))
+  const tools = [{ name: 'limits', parameters: { type: 'object', properties } }]
+  const text = '```json\n' + JSON.stringify({ status: 'need_tool', calls: [{ name: 'limits', input }] }) + '\n```'
+  const server = await startFakeQuick({ script: () => [{ type: 'message_complete', payload: { text } }] })
+  try {
+    const response = await handleChatCompletions({
+      body: { model: 'fast', tools, messages: [{ role: 'user', content: 'test' }] }, outpostMgr: fakeMgr(server),
+    })
+    const call = (await response.json()).choices[0].message.tool_calls[0]
+    assert.deepEqual(JSON.parse(call.function.arguments), input)
+  } finally {
+    await server.close()
+  }
+})
+
+test('nested tool arguments preserve ambiguous values and normalize nullable fields', async () => {
+  const name = 'mcp__server.long-name__' + 'method_'.repeat(12)
+  const input = {
+    flags: [{ enabled: 'false', count: '9', label: '9', unknown: 'true' }],
+    tty: 'true', ambiguous: '1', literal: 'false', mixed: ['true', 'False', null], padded: '001',
+  }
+  const properties = {
+    flags: { type: 'array', items: { type: 'object', properties: {
+      enabled: { type: ['boolean', 'null'] }, count: { anyOf: [{ type: 'integer' }, { type: 'null' }] }, label: { type: ['string', 'integer'] },
+    } } },
+    tty: { type: 'boolean' }, ambiguous: { oneOf: [{ type: 'integer' }, { type: 'string' }] },
+    literal: { type: 'string' }, mixed: { type: 'array', items: { type: 'boolean' } }, padded: { type: 'integer' },
+  }
+  const tools = [{ name, parameters: { type: 'object', properties } }]
+  const text = JSON.stringify({ status: 'need_tool', calls: [{ name, input }] })
+  const server = await startFakeQuick({ script: () => [{ type: 'message_complete', payload: { text } }] })
+  try {
+    const response = await handleChatCompletions({ body: { model: 'smart', tools, messages: [{ role: 'user', content: 'inspect' }] }, outpostMgr: fakeMgr(server) })
+    const [call] = (await response.json()).choices[0].message.tool_calls
+    assert.equal(call.function.name, name)
+    assert.deepEqual(JSON.parse(call.function.arguments), {
+      ...input, tty: true, mixed: [true, 'False', null], flags: [{ ...input.flags[0], count: 9, enabled: false }],
+    })
+  } finally { await server.close() }
+})
+
+test('freeform apply_patch input survives explicit JSON and tag calls', async () => {
+  const patch = '*** Begin Patch\n*** Update File: sample.txt\n@@\n-old\n+new\n*** End Patch'
+  const tools = [{ name: 'apply_patch', parameters: { type: 'object', required: ['input'], properties: { input: { type: 'string' } } } }]
+  for (const toolConvention of ['json', 'tag']) {
+    const text = toolConvention === 'json'
+      ? JSON.stringify({ status: 'need_tool', calls: [{ name: 'apply_patch', input: patch }, { name: 'apply_patch', input: { input: patch } }] })
+      : '<tool_call>' + JSON.stringify({ name: 'apply_patch', arguments: patch }) + '</tool_call>'
+    const server = await startFakeQuick({ script: () => [{ type: 'message_complete', payload: { text } }] })
+    try {
+      const response = await handleChatCompletions({
+        body: { model: 'smart', tools, messages: [{ role: 'user', content: 'edit' }] },
+        options: { toolConvention }, outpostMgr: fakeMgr(server),
+      })
+      const calls = (await response.json()).choices[0].message.tool_calls
+      assert.equal(calls.length, toolConvention === 'json' ? 2 : 1)
+      for (const call of calls) assert.deepEqual(JSON.parse(call.function.arguments), { input: patch })
+    } finally { await server.close() }
+  }
+})
+
 test('schema-violating arguments ride the next reused turn as corrections', async () => {
   const f = await startFakeQuick({
     script: (userPayload) => {
